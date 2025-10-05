@@ -2,14 +2,14 @@ const express = require('express');
 const router = express.Router();
 const Order = require('../models/Order');
 const Product = require('../models/Product');
-const VNPayPayment = require('../services/VNPayPayment');
+const MoMoPayment = require('../services/MoMoPayment');
 const crypto = require('crypto');
 const qs = require('qs');
 
 // Initialize payment services
-const vnPayPayment = new VNPayPayment();
+const momoPayment = new MoMoPayment();
 
-// Function to sort object keys (same as VNPay demo)
+// Function to sort object keys (for general use)
 function sortObject(obj) {
   const sorted = {};
   const keys = Object.keys(obj).sort();
@@ -19,109 +19,97 @@ function sortObject(obj) {
   return sorted;
 }
 
-// GET /api/webhooks/vnpay_ipn - VNPay IPN (Instant Payment Notification)
-router.get('/vnpay_ipn', function (req, res, next) {
+// POST /api/webhooks/momo - MoMo payment return/IPN
+router.post('/momo', async (req, res) => {
   try {
-    var vnp_Params = req.query;
-    var secureHash = vnp_Params['vnp_SecureHash'];
-
-    delete vnp_Params['vnp_SecureHash'];
-    delete vnp_Params['vnp_SecureHashType'];
-
-    vnp_Params = sortObject(vnp_Params);
-    var secretKey = process.env.VNPAY_HASH_SECRET;
-    var signData = qs.stringify(vnp_Params, { encode: false });
-    var hmac = crypto.createHmac("sha512", secretKey);
-    var signed = hmac.update(Buffer.from(signData, 'utf-8')).digest("hex");
-
-    console.log('VNPay IPN received:', vnp_Params);
-    console.log('Signature verification:', secureHash === signed);
-
-    if (secureHash === signed) {
-      var orderId = vnp_Params['vnp_TxnRef'];
-      var rspCode = vnp_Params['vnp_ResponseCode'];
-      
-      // Get order details
-      const order = Order.getOrderById(orderId);
-      if (!order) {
-        console.error('Order not found:', orderId);
-        return res.status(200).json({RspCode: '01', Message: 'Order not found'});
-      }
-
-      if (rspCode === '00') {
-        // Payment successful
-        Order.updateOrderStatus(orderId, 'completed', {
-          ...order.paymentInfo,
-          transactionId: vnp_Params['vnp_TransactionNo'],
-          completedAt: new Date().toISOString(),
-          verified: true
-        });
-        
-        // Update product stock
-        order.items.forEach(item => {
-          Product.updateStock(item.id, item.qty);
-        });
-        
-        console.log('Payment completed for order:', orderId);
-      } else {
-        // Payment failed
-        Order.updateOrderStatus(orderId, 'failed', {
-          ...order.paymentInfo,
-          failedAt: new Date().toISOString(),
-          verified: true
-        });
-        
-        console.log('Payment failed for order:', orderId);
-      }
-
-      res.status(200).json({RspCode: '00', Message: 'success'});
-    } else {
-      console.error('Invalid signature for order IPN');
-      res.status(200).json({RspCode: '97', Message: 'Fail checksum'});
+    console.log('MoMo webhook received:', req.body);
+    
+    const verification = momoPayment.verifyCallback(req.body);
+    
+    if (!verification.isValid) {
+      console.error('Invalid MoMo signature');
+      return res.status(200).json({
+        resultCode: 97,
+        message: 'Invalid signature'
+      });
     }
+    
+    const order = Order.getOrderById(verification.orderId);
+    if (!order) {
+      console.error('Order not found:', verification.orderId);
+      return res.status(200).json({
+        resultCode: 1,
+        message: 'Order not found'
+      });
+    }
+    
+    if (verification.isSuccess) {
+      // Payment successful
+      Order.updateOrderStatus(verification.orderId, 'completed', {
+        ...order.paymentInfo,
+        transactionId: verification.transactionId,
+        completedAt: new Date().toISOString(),
+        verified: true,
+        payType: verification.payType
+      });
+      
+      // Update product stock
+      order.items.forEach(item => {
+        Product.updateStock(item.id, item.qty);
+      });
+      
+      console.log('MoMo payment completed for order:', verification.orderId);
+    } else {
+      // Payment failed
+      Order.updateOrderStatus(verification.orderId, 'failed', {
+        ...order.paymentInfo,
+        failedAt: new Date().toISOString(),
+        verified: true,
+        resultCode: verification.resultCode,
+        message: verification.message
+      });
+      
+      console.log('MoMo payment failed for order:', verification.orderId);
+    }
+    
+    res.status(200).json({
+      resultCode: 0,
+      message: 'success'
+    });
+    
   } catch (error) {
-    console.error('VNPay IPN error:', error);
-    res.status(200).json({RspCode: '99', Message: 'Internal server error'});
+    console.error('MoMo webhook error:', error);
+    res.status(200).json({
+      resultCode: 99,
+      message: 'Internal server error'
+    });
   }
 });
 
-// GET /api/webhooks/vnpay - VNPay payment return URL
-router.get('/vnpay', async (req, res) => {
+// GET /api/webhooks/momo - MoMo return URL (for redirect)
+router.get('/momo', async (req, res) => {
   try {
-    console.log('VNPay return received:', req.query);
+    console.log('MoMo return URL received:', req.query);
     
-    var vnp_Params = req.query;
-    var secureHash = vnp_Params['vnp_SecureHash'];
-
-    delete vnp_Params['vnp_SecureHash'];
-    delete vnp_Params['vnp_SecureHashType'];
-
-    vnp_Params = sortObject(vnp_Params);
-    var secretKey = process.env.VNPAY_HASH_SECRET;
-    var signData = qs.stringify(vnp_Params, { encode: false });
-    var hmac = crypto.createHmac("sha512", secretKey);
-    var signed = hmac.update(Buffer.from(signData, 'utf-8')).digest("hex");
-
-    console.log('Return URL signature verification:', secureHash === signed);
-
-    if (secureHash === signed) {
-      const orderId = vnp_Params['vnp_TxnRef'];
-      const responseCode = vnp_Params['vnp_ResponseCode'];
-      
-      if (responseCode === '00') {
-        console.log('Payment successful for order:', orderId);
-        res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=success&orderId=${orderId}`);
-      } else {
-        console.log('Payment failed for order:', orderId);
-        res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=failed&orderId=${orderId}`);
-      }
+    const verification = momoPayment.verifyCallback(req.query);
+    
+    if (!verification.isValid) {
+      console.error('Invalid MoMo signature on return');
+      return res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=error&message=Invalid signature`);
+    }
+    
+    const orderId = verification.orderId;
+    
+    if (verification.isSuccess) {
+      console.log('MoMo payment successful for order:', orderId);
+      res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=success&orderId=${orderId}`);
     } else {
-      console.error('Invalid VNPay signature');
-      res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=error&message=Invalid signature`);
+      console.log('MoMo payment failed for order:', orderId, 'Message:', verification.message);
+      res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=failed&orderId=${orderId}&message=${verification.message}`);
     }
     
   } catch (error) {
-    console.error('VNPay return error:', error);
+    console.error('MoMo return URL error:', error);
     res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=error&message=Internal server error`);
   }
 });
