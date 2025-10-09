@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { apiService } from '../services/api';
 import Loading from '../components/Loading';
@@ -12,15 +12,7 @@ function PaymentResultPage() {
   const orderId = searchParams.get('orderId');
   const message = searchParams.get('message');
 
-  useEffect(() => {
-    if (orderId) {
-      loadOrderDetails();
-    } else {
-      setLoading(false);
-    }
-  }, [orderId]);
-
-  const loadOrderDetails = async () => {
+  const loadOrderDetails = useCallback(async () => {
     try {
       const response = await apiService.getOrder(orderId);
       setOrder(response.data);
@@ -29,7 +21,25 @@ function PaymentResultPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [orderId]);
+
+  useEffect(() => {
+    if (orderId) {
+      loadOrderDetails();
+      
+      // Nếu thanh toán thành công, retry lại sau vài giây để đảm bảo IPN webhook đã xử lý
+      if (status === 'success') {
+        const retryTimer = setTimeout(() => {
+          loadOrderDetails();
+        }, 3000); // Retry sau 3 giây
+
+        // Cleanup timer
+        return () => clearTimeout(retryTimer);
+      }
+    } else {
+      setLoading(false);
+    }
+  }, [orderId, status, loadOrderDetails]);
 
   const getStatusInfo = () => {
     switch (status) {

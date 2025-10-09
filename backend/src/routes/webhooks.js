@@ -102,6 +102,20 @@ router.get('/momo', async (req, res) => {
     
     if (verification.isSuccess) {
       console.log('MoMo payment successful for order:', orderId);
+      
+      // Cập nhật trạng thái đơn hàng
+      const order = Order.updateOrderStatus(orderId, 'completed', {
+        transactionId: verification.transId,
+        paymentMethod: 'momo',
+        paidAt: new Date().toISOString(),
+        resultCode: verification.resultCode,
+        message: verification.message
+      });
+      
+      if (order) {
+        console.log('Order status updated to completed:', orderId);
+      }
+      
       res.redirect(`${process.env.FRONTEND_URL}/payment/result?status=success&orderId=${orderId}`);
     } else {
       console.log('MoMo payment failed for order:', orderId, 'Message:', verification.message);

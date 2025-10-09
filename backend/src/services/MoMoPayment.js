@@ -192,7 +192,8 @@ class MoMoPayment {
         .digest('hex');
 
       const isValidSignature = signature === expectedSignature;
-      const isSuccess = resultCode == 0 || resultCode === '0'; // Support both string and number
+      const isSuccess = resultCode == 0 || resultCode === '0'; 
+      console.log(isSuccess);// Support both string and number
 
       // Debug logging
       if (this.enableLog) {
